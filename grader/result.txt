@@ -1,0 +1,24 @@
+PASS  loads, hook present, title screen
+PASS  start → fresh game
+PASS  arrow left moves 360 px/s
+PASS  WASD moves (D right, W up)
+PASS  player clamped to canvas
+PASS  space fires ~5–6 bullets per second
+PASS  large asteroid: +20 and splits into 2 medium
+PASS  collision costs a life, 2 s invulnerability
+PASS  shield absorbs one hit
+PASS  triple shot fires 3 bullets
+PASS  heal +1 life
+PASS  gem +50 score, +10% energy
+PASS  15 kills clear level 1
+PASS  drone fires at the player
+PASS  level 3 is a boss level (HP 60)
+PASS  boss defeated: +1000, level 4
+PASS  game over at 0 lives, high score saved
+PASS  Enter restarts after game over
+PASS  P pauses and resumes
+PASS  real-time play spawns asteroids by itself
+PASS  canvas is visually rich (many colours)
+PASS  no console or page errors
+
+22/22 passed
