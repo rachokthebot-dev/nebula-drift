@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nebula Drift</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #05010f; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { image-rendering: auto; display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+/* ================= Nebula Drift ================= */
+const W = 960, H = 640;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const MANUAL = new URLSearchParams(location.search).has('manual');
+
+/* ---------- canvas sizing / retina ---------- */
+let viewScale = 1;
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  viewScale = Math.min(window.innerWidth / W, window.innerHeight / H);
+  const cssW = Math.floor(W * viewScale), cssH = Math.floor(H * viewScale);
+  canvas.style.width = cssW + 'px';
+  canvas.style.height = cssH + 'px';
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ---------- helpers ---------- */
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => Math.floor(rand(a, b + 1));
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const TAU = Math.PI * 2;
+const dist2 = (ax, ay, bx, by) => { const dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; };
+
+/* ---------- sound ---------- */
+let soundOn = true, audioCtx = null;
+function beep(freq, dur, type, vol) {
+  if (!soundOn) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t = audioCtx.currentTime;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(30, freq * 0.5), t + dur);
+    g.gain.setValueAtTime(vol || 0.06, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(t); o.stop(t + dur);
+  } catch (e) { /* audio unavailable */ }
+}
+const sfxShoot = () => beep(880, 0.07, 'square', 0.03);
+const sfxExplode = () => beep(140, 0.25, 'sawtooth', 0.07);
+const sfxPickup = () => beep(1320, 0.12, 'sine', 0.06);
+const sfxHit = () => beep(90, 0.35, 'sawtooth', 0.09);
+
+/* ---------- input ---------- */
+const keys = Object.create(null);
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+  if (e.code === 'KeyP' || e.code === 'Escape') {
+    if (G.screen === 'playing') G.screen = 'paused';
+    else if (G.screen === 'paused') G.screen = 'playing';
+  }
+  if (e.code === 'Enter') { if (G.screen === 'title' || G.screen === 'over') startGame(); }
+  if (e.code === 'KeyM') { soundOn = !soundOn; }
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+canvas.addEventListener('click', e => {
+  const r = canvas.getBoundingClientRect();
+  const mx = (e.clientX - r.left) / viewScale, my = (e.clientY - r.top) / viewScale;
+  // sound toggle hit area (top right)
+  if (mx > W - 46 && mx < W - 10 && my > 10 && my < 42) { soundOn = !soundOn; return; }
+  if (G.screen === 'title' || G.screen === 'over') startGame();
+});
+
+/* ---------- high score ---------- */
+function loadHi() { try { return +localStorage.getItem('nebula.hi') || 0; } catch (e) { return 0; } }
+function saveHi(v) { try { localStorage.setItem('nebula.hi', v); } catch (e) {} }
+
+/* ---------- game state ---------- */
+const G = {
+  screen: 'title', score: 0, hi: loadHi(), lives: 3, level: 1, kills: 0, energy: 0,
+  shieldT: 0, weaponT: 0, invulnT: 0, fireT: 0, time: 0,
+  player: { x: 480, y: 560 },
+  boss: null,
+  asteroids: [], drones: [], gems: [], powerups: [], bullets: [], enemyBullets: [],
+  particles: [], popups: [],
+  banner: null, shake: 0, spawnT: 0, droneT: 0
+};
+
+function startGame() {
+  G.screen = 'playing';
+  G.score = 0; G.lives = 3; G.energy = 0;
+  G.shieldT = 0; G.weaponT = 0; G.invulnT = 0; G.fireT = 0;
+  G.player.x = 480; G.player.y = 560;
+  G.boss = null;
+  G.asteroids.length = 0; G.drones.length = 0; G.gems.length = 0;
+  G.powerups.length = 0; G.bullets.length = 0; G.enemyBullets.length = 0;
+  G.particles.length = 0; G.popups.length = 0;
+  G.spawnT = 0.5; G.droneT = 2;
+  startLevel(1);
+}
+
+function startLevel(n) {
+  G.level = n; G.kills = 0;
+  G.asteroids.length = 0; G.drones.length = 0; G.bullets.length = 0;
+  G.enemyBullets.length = 0; G.boss = null;
+  G.spawnT = 0.6; G.droneT = 2.5;
+  G.banner = { text: 'LEVEL ' + n, t: 2 };
+  if (n % 3 === 0) {
+    G.boss = makeBoss(n);
+    G.banner.text = 'LEVEL ' + n + ' — BOSS';
+  }
+}
+function killTarget() { return 10 + 5 * G.level; }
+function addKill() {
+  G.kills++;
+  if (!G.boss && G.kills >= killTarget()) startLevel(G.level + 1);
+}
+function addScore(n, x, y) {
+  G.score += n;
+  if (G.score > G.hi) { G.hi = G.score; saveHi(G.hi); }
+  if (x !== undefined) G.popups.push({ x, y, text: '+' + n, t: 1 });
+}
+
+/* ---------- factories ---------- */
+const AST_R = { large: 40, medium: 24, small: 14 };
+const AST_SCORE = { large: 20, medium: 50, small: 100 };
+function makeAsteroid(size, x, y, vx, vy) {
+  const r = AST_R[size];
+  const verts = randi(8, 11), shape = [];
+  for (let i = 0; i < verts; i++) shape.push(rand(0.72, 1.1));
+  return { type: 'asteroid', size, x, y: y !== undefined ? y : -r, vx: vx !== undefined ? vx : rand(-30, 30),
+           vy: vy !== undefined ? vy : rand(60, 140), r, rot: rand(0, TAU), rotV: rand(-1, 1), shape };
+}
+function splitAsteroid(a) {
+  addScore(AST_SCORE[a.size], a.x, a.y);
+  explode(a.x, a.y, a.size === 'large' ? '#9be8ff' : '#c9a2ff', a.size === 'large' ? 26 : 14);
+  sfxExplode();
+  addKill();
+  maybeDrop(a.x, a.y, true);
+  if (a.size === 'large') {
+    for (let i = 0; i < 2; i++) G.asteroids.push(makeAsteroid('medium', a.x + rand(-15, 15), a.y, a.vx + rand(-40, 40), rand(70, 130)));
+  } else if (a.size === 'medium') {
+    for (let i = 0; i < 2; i++) G.asteroids.push(makeAsteroid('small', a.x + rand(-10, 10), a.y, a.vx + rand(-60, 60), rand(90, 150)));
+  }
+}
+function makeDrone(x, y) {
+  return { type: 'drone', x: x !== undefined ? x : rand(80, W - 80), y: y !== undefined ? y : -24,
+           r: 16, t: rand(0, TAU), fireT: 1.5, hp: 1 };
+}
+function makeGem(x, y) { return { type: 'gem', x, y, r: 10, vy: rand(60, 90), t: rand(0, TAU) }; }
+function makePowerup(x, y, kind) {
+  if (!kind) kind = ['shield', 'triple', 'heal'][randi(0, 2)];
+  return { type: 'powerup', kind, x, y, r: 14, vy: 70, t: rand(0, TAU) };
+}
+function maybeDrop(x, y, fromAsteroid) {
+  if (fromAsteroid && Math.random() < 0.25) G.gems.push(makeGem(x, y));
+  if (Math.random() < 0.05) G.powerups.push(makePowerup(x, y));
+}
+function makeBoss(level) {
+  return { type: 'boss', x: W / 2, y: 110, r: 52, t: 0,
+           hp: 40 + 20 * (level / 3), maxHp: 40 + 20 * (level / 3),
+           pattern: 0, patternT: 0, fireT: 1, sprayA: 0 };
+}
+
+/* ---------- particles / juice ---------- */
+function explode(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, TAU), s = rand(40, 260);
+    G.particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, t: rand(0.3, 0.8), max: 0.8, color, r: rand(1.5, 4) });
+  }
+}
+
+/* ---------- player ---------- */
+function fireBullet() {
+  const px = G.player.x, py = G.player.y - 18;
+  const shoot = ang => G.bullets.push({ x: px, y: py, vx: Math.sin(ang) * 720, vy: -Math.cos(ang) * 720, r: 3 });
+  if (G.weaponT > 0) { shoot(-15 * Math.PI / 180); shoot(0); shoot(15 * Math.PI / 180); }
+  else shoot(0);
+  sfxShoot();
+}
+function hurtPlayer() {
+  if (G.invulnT > 0) return;
+  if (G.shieldT > 0) {
+    G.shieldT = 0; G.invulnT = 2; G.shake = 8; sfxHit();
+    explode(G.player.x, G.player.y, '#59f7ff', 16);
+    return;
+  }
+  G.lives--;
+  G.invulnT = 2; G.shake = 12; sfxHit();
+  explode(G.player.x, G.player.y, '#ff5f8f', 20);
+  if (G.lives <= 0) {
+    G.screen = 'over';
+    if (G.score > G.hi) { G.hi = G.score; saveHi(G.hi); }
+  }
+}
+function pickup(p) {
+  sfxPickup();
+  if (p.type === 'gem') {
+    addScore(50, p.x, p.y);
+    G.energy += 10;
+    if (G.energy >= 100) {
+      G.energy = 0;
+      G.powerups.push(makePowerup(p.x, p.y));
+      G.popups.push({ x: p.x, y: p.y - 18, text: 'POWER-UP!', t: 1 });
+    }
+  } else {
+    if (p.kind === 'shield') { G.shieldT = 10; G.popups.push({ x: p.x, y: p.y, text: 'SHIELD', t: 1 }); }
+    else if (p.kind === 'triple') { G.weaponT = 8; G.popups.push({ x: p.x, y: p.y, text: 'TRIPLE', t: 1 }); }
+    else if (p.kind === 'heal') {
+      if (G.lives < 5) { G.lives++; G.popups.push({ x: p.x, y: p.y, text: '+1 LIFE', t: 1 }); }
+      else { addScore(100, p.x, p.y); }
+    }
+  }
+}
+
+/* ---------- update ---------- */
+function update(dt) {
+  G.time += dt;
+  if (G.banner) { G.banner.t -= dt; if (G.banner.t <= 0) G.banner = null; }
+  G.shake = Math.max(0, G.shake - dt * 30);
+  // stars drift always (even in menus they look nice; skip in manual to keep deterministic-ish)
+  for (const s of stars) { s.y += s.v * dt; if (s.y > H) { s.y = -2; s.x = rand(0, W); } }
+  planet.x += planet.v * dt; if (planet.x > W + 160) planet.x = -160;
+
+  if (G.screen !== 'playing') return;
+
+  G.invulnT = Math.max(0, G.invulnT - dt);
+  G.shieldT = Math.max(0, G.shieldT - dt);
+  G.weaponT = Math.max(0, G.weaponT - dt);
+
+  /* player movement */
+  let mx = 0, my = 0;
+  if (keys.ArrowLeft || keys.KeyA) mx -= 1;
+  if (keys.ArrowRight || keys.KeyD) mx += 1;
+  if (keys.ArrowUp || keys.KeyW) my -= 1;
+  if (keys.ArrowDown || keys.KeyS) my += 1;
+  const ml = Math.hypot(mx, my) || 1;
+  G.player.x = clamp(G.player.x + mx / ml * 360 * dt, 16, W - 16);
+  G.player.y = clamp(G.player.y + my / ml * 360 * dt, 16, H - 16);
+
+  /* firing */
+  G.fireT -= dt;
+  if (keys.Space && G.fireT <= 0) { fireBullet(); G.fireT = 0.18; }
+
+  /* auto spawning (not in manual mode) */
+  if (!MANUAL && !G.boss) {
+    G.spawnT -= dt;
+    if (G.spawnT <= 0) {
+      G.spawnT = Math.max(0.35, 1.4 - G.level * 0.08) * rand(0.7, 1.3);
+      const sizes = G.level >= 3 ? ['large', 'medium', 'medium', 'small'] : ['large', 'medium', 'small'];
+      G.asteroids.push(makeAsteroid(sizes[randi(0, sizes.length - 1)]));
+    }
+    if (G.level >= 2) {
+      G.droneT -= dt;
+      if (G.droneT <= 0) { G.droneT = Math.max(1.5, 5 - G.level * 0.3); G.drones.push(makeDrone()); }
+    }
+  }
+
+  /* bullets */
+  for (let i = G.bullets.length - 1; i >= 0; i--) {
+    const b = G.bullets[i];
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.y < -10 || b.x < -10 || b.x > W + 10) { G.bullets.splice(i, 1); continue; }
+    let hit = false;
+    for (let j = G.asteroids.length - 1; j >= 0; j--) {
+      const a = G.asteroids[j];
+      if (dist2(b.x, b.y, a.x, a.y) < (a.r + b.r) * (a.r + b.r)) { splitAsteroid(a); G.asteroids.splice(j, 1); hit = true; break; }
+    }
+    if (hit) { G.bullets.splice(i, 1); continue; }
+    for (let j = G.drones.length - 1; j >= 0; j--) {
+      const d = G.drones[j];
+      if (dist2(b.x, b.y, d.x, d.y) < (d.r + b.r) * (d.r + b.r)) {
+        G.drones.splice(j, 1); addScore(150, d.x, d.y);
+        explode(d.x, d.y, '#ff5f8f', 16); sfxExplode(); addKill(); maybeDrop(d.x, d.y, false);
+        hit = true; break;
+      }
+    }
+    if (hit) { G.bullets.splice(i, 1); continue; }
+    if (G.boss && dist2(b.x, b.y, G.boss.x, G.boss.y) < (G.boss.r + b.r) * (G.boss.r + b.r)) {
+      G.boss.hp--; G.bullets.splice(i, 1);
+      explode(b.x, b.y, '#ff9fce', 5);
+      if (G.boss.hp <= 0) {
+        addScore(1000, G.boss.x, G.boss.y);
+        explode(G.boss.x, G.boss.y, '#ff5f8f', 60); sfxExplode();
+        G.boss = null; startLevel(G.level + 1);
+      }
+    }
+  }
+
+  /* asteroids */
+  for (let i = G.asteroids.length - 1; i >= 0; i--) {
+    const a = G.asteroids[i];
+    a.x += a.vx * dt; a.y += a.vy * dt; a.rot += a.rotV * dt;
+    if (a.x < -a.r - 60) a.x = W + a.r; else if (a.x > W + a.r + 60) a.x = -a.r;
+    if (a.y > H + a.r + 20) { G.asteroids.splice(i, 1); continue; }
+    if (G.invulnT <= 0 && dist2(a.x, a.y, G.player.x, G.player.y) < (a.r + 12) * (a.r + 12)) {
+      G.asteroids.splice(i, 1); explode(a.x, a.y, '#9be8ff', 12); hurtPlayer();
+    }
+  }
+
+  /* drones */
+  for (let i = G.drones.length - 1; i >= 0; i--) {
+    const d = G.drones[i];
+    d.t += dt;
+    d.x += Math.sin(d.t * 3) * 120 * dt;
+    d.y += 80 * dt;
+    if (d.y > H + 30) { G.drones.splice(i, 1); continue; }
+    d.fireT -= dt;
+    if (d.fireT <= 0 && d.y > 0) {
+      d.fireT = 1.5;
+      const dx = G.player.x - d.x, dy = G.player.y - d.y, l = Math.hypot(dx, dy) || 1;
+      G.enemyBullets.push({ x: d.x, y: d.y, vx: dx / l * 260, vy: dy / l * 260, r: 4 });
+    }
+    if (G.invulnT <= 0 && dist2(d.x, d.y, G.player.x, G.player.y) < (d.r + 12) * (d.r + 12)) {
+      G.drones.splice(i, 1); explode(d.x, d.y, '#ff5f8f', 12); hurtPlayer();
+    }
+  }
+
+  /* boss */
+  if (G.boss) {
+    const b = G.boss;
+    b.t += dt;
+    b.x = W / 2 + Math.sin(b.t * 0.7) * (W / 2 - 90);
+    b.patternT += dt;
+    if (b.patternT > 3) { b.patternT = 0; b.pattern = (b.pattern + 1) % 3; b.sprayA = -1.1; }
+    b.fireT -= dt;
+    if (b.fireT <= 0 && G.screen === 'playing') {
+      if (b.pattern === 0) { // aimed 3-shot
+        b.fireT = 0.9;
+        const dx = G.player.x - b.x, dy = G.player.y - b.y, base = Math.atan2(dy, dx);
+        for (const off of [-0.25, 0, 0.25]) {
+          G.enemyBullets.push({ x: b.x, y: b.y + 20, vx: Math.cos(base + off) * 300, vy: Math.sin(base + off) * 300, r: 5 });
+        }
+      } else if (b.pattern === 1) { // radial burst
+        b.fireT = 1.6;
+        const n = 14;
+        for (let k = 0; k < n; k++) {
+          const a = k / n * TAU + b.t;
+          G.enemyBullets.push({ x: b.x, y: b.y, vx: Math.cos(a) * 220, vy: Math.sin(a) * 220, r: 5 });
+        }
+      } else { // sweeping spray
+        b.fireT = 0.12;
+        b.sprayA += 0.16;
+        if (b.sprayA > 1.1) { b.sprayA = -1.1; b.fireT = 0.8; }
+        const a = Math.PI / 2 + b.sprayA;
+        G.enemyBullets.push({ x: b.x, y: b.y + 16, vx: Math.cos(a) * 260, vy: Math.sin(a) * 260, r: 5 });
+      }
+    }
+    if (G.invulnT <= 0 && dist2(b.x, b.y, G.player.x, G.player.y) < (b.r + 12) * (b.r + 12)) hurtPlayer();
+  }
+
+  /* enemy bullets */
+  for (let i = G.enemyBullets.length - 1; i >= 0; i--) {
+    const b = G.enemyBullets[i];
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.y > H + 12 || b.y < -12 || b.x < -12 || b.x > W + 12) { G.enemyBullets.splice(i, 1); continue; }
+    if (G.invulnT <= 0 && dist2(b.x, b.y, G.player.x, G.player.y) < (b.r + 11) * (b.r + 11)) {
+      G.enemyBullets.splice(i, 1); hurtPlayer();
+    }
+  }
+
+  /* gems & powerups */
+  for (let i = G.gems.length - 1; i >= 0; i--) {
+    const g = G.gems[i];
+    g.t += dt; g.y += g.vy * dt; g.x += Math.sin(g.t * 2) * 30 * dt;
+    if (g.y > H + 20) { G.gems.splice(i, 1); continue; }
+    if (dist2(g.x, g.y, G.player.x, G.player.y) < (g.r + 14) * (g.r + 14)) { pickup(g); G.gems.splice(i, 1); }
+  }
+  for (let i = G.powerups.length - 1; i >= 0; i--) {
+    const p = G.powerups[i];
+    p.t += dt; p.y += p.vy * dt;
+    if (p.y > H + 20) { G.powerups.splice(i, 1); continue; }
+    if (dist2(p.x, p.y, G.player.x, G.player.y) < (p.r + 14) * (p.r + 14)) { pickup(p); G.powerups.splice(i, 1); }
+  }
+
+  /* particles & popups */
+  for (let i = G.particles.length - 1; i >= 0; i--) {
+    const p = G.particles[i];
+    p.t -= dt; if (p.t <= 0) { G.particles.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.98; p.vy *= 0.98;
+  }
+  for (let i = G.popups.length - 1; i >= 0; i--) {
+    const p = G.popups[i];
+    p.t -= dt; p.y -= 40 * dt;
+    if (p.t <= 0) G.popups.splice(i, 1);
+  }
+}
+
+/* ---------- background ---------- */
+const stars = [];
+for (let i = 0; i < 130; i++) {
+  const z = Math.random();
+  stars.push({ x: rand(0, W), y: rand(0, H), z, v: 12 + z * 46, r: 0.5 + z * 1.6 });
+}
+const planet = { x: 700, y: 170, v: 3, r: 90 };
+
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0b0322'); g.addColorStop(0.55, '#140533'); g.addColorStop(1, '#1c0836');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // nebula blobs
+  const blobs = [[200, 150, 220, 'rgba(120,40,200,0.16)'], [760, 420, 260, 'rgba(200,40,140,0.12)'],
+                 [480, 320, 300, 'rgba(60,30,160,0.14)'], [100, 520, 180, 'rgba(200,60,180,0.10)']];
+  for (const [x, y, r, c] of blobs) {
+    const rg = ctx.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, c); rg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rg; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // planet with ring
+  ctx.save();
+  ctx.translate(planet.x, planet.y);
+  const pg = ctx.createRadialGradient(-25, -25, 10, 0, 0, planet.r);
+  pg.addColorStop(0, '#8a5fd0'); pg.addColorStop(0.6, '#4a2a86'); pg.addColorStop(1, '#22103f');
+  ctx.fillStyle = pg;
+  ctx.beginPath(); ctx.arc(0, 0, planet.r, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(230,180,255,0.35)'; ctx.lineWidth = 6;
+  ctx.beginPath(); ctx.ellipse(0, 0, planet.r * 1.7, planet.r * 0.45, -0.35, 0, TAU); ctx.stroke();
+  ctx.strokeStyle = 'rgba(230,180,255,0.15)'; ctx.lineWidth = 12;
+  ctx.beginPath(); ctx.ellipse(0, 0, planet.r * 1.9, planet.r * 0.5, -0.35, 0, TAU); ctx.stroke();
+  ctx.restore();
+  // stars
+  for (const s of stars) {
+    ctx.fillStyle = 'rgba(255,255,255,' + (0.3 + s.z * 0.6) + ')';
+    ctx.fillRect(s.x, s.y, s.r, s.r);
+  }
+}
+
+/* ---------- entity drawing ---------- */
+function drawPlayer() {
+  if (G.invulnT > 0 && Math.floor(G.time * 10) % 2 === 0) return;
+  const { x, y } = G.player;
+  ctx.save(); ctx.translate(x, y);
+  // engine glow
+  ctx.fillStyle = 'rgba(89,247,255,0.5)';
+  ctx.beginPath(); ctx.moveTo(-5, 14); ctx.lineTo(0, 22 + Math.sin(G.time * 30) * 3); ctx.lineTo(5, 14); ctx.fill();
+  ctx.shadowColor = '#59f7ff'; ctx.shadowBlur = 12;
+  ctx.fillStyle = '#59f7ff';
+  ctx.beginPath(); ctx.moveTo(0, -18); ctx.lineTo(-13, 12); ctx.lineTo(0, 6); ctx.lineTo(13, 12); ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#0b0322';
+  ctx.beginPath(); ctx.arc(0, -2, 3.2, 0, TAU); ctx.fill();
+  ctx.restore();
+  if (G.shieldT > 0) {
+    ctx.strokeStyle = 'rgba(89,247,255,' + (0.4 + 0.3 * Math.sin(G.time * 6)) + ')';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(x, y, 24, 0, TAU); ctx.stroke();
+  }
+}
+function drawAsteroid(a) {
+  ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.rot);
+  ctx.beginPath();
+  for (let i = 0; i < a.shape.length; i++) {
+    const ang = i / a.shape.length * TAU, r = a.r * a.shape[i];
+    if (i === 0) ctx.moveTo(Math.cos(ang) * r, Math.sin(ang) * r);
+    else ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#3a2b52'; ctx.fill();
+  ctx.strokeStyle = '#9b86c4'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.restore();
+}
+function drawDrone(d) {
+  ctx.save(); ctx.translate(d.x, d.y);
+  ctx.shadowColor = '#ff5f8f'; ctx.shadowBlur = 10;
+  ctx.fillStyle = '#ff5f8f';
+  ctx.beginPath(); ctx.moveTo(0, 16); ctx.lineTo(-15, -8); ctx.lineTo(0, -2); ctx.lineTo(15, -8); ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#ffd2e2';
+  ctx.beginPath(); ctx.arc(0, 2, 3, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+function drawGem(g) {
+  ctx.save(); ctx.translate(g.x, g.y); ctx.rotate(Math.sin(g.t) * 0.3);
+  ctx.shadowColor = '#ff7ad9'; ctx.shadowBlur = 10;
+  ctx.fillStyle = '#ff7ad9';
+  ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(8, 0); ctx.lineTo(0, 10); ctx.lineTo(-8, 0); ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(4, 0); ctx.lineTo(0, 3); ctx.lineTo(-4, 0); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+const PU_COLORS = { shield: '#59f7ff', triple: '#ffe159', heal: '#7dff8a' };
+const PU_LABELS = { shield: 'S', triple: 'T', heal: '+' };
+function drawPowerup(p) {
+  const c = PU_COLORS[p.kind];
+  ctx.save(); ctx.translate(p.x, p.y);
+  ctx.shadowColor = c; ctx.shadowBlur = 12;
+  ctx.fillStyle = c;
+  ctx.beginPath(); ctx.arc(0, 0, p.r, 0, TAU); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#0b0322';
+  ctx.font = 'bold 16px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(PU_LABELS[p.kind], 0, 1);
+  ctx.restore();
+}
+function drawBoss(b) {
+  ctx.save(); ctx.translate(b.x, b.y);
+  ctx.shadowColor = '#ff5f8f'; ctx.shadowBlur = 18;
+  ctx.fillStyle = '#ff5f8f';
+  ctx.beginPath(); ctx.ellipse(0, 0, b.r, b.r * 0.42, 0, 0, TAU); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#ff9fce';
+  ctx.beginPath(); ctx.ellipse(0, -8, b.r * 0.45, b.r * 0.3, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#ffd2e2';
+  for (let i = -2; i <= 2; i++) { ctx.beginPath(); ctx.arc(i * 18, 8, 3.5, 0, TAU); ctx.fill(); }
+  ctx.restore();
+}
+
+/* ---------- HUD & screens ---------- */
+function drawHeart(x, y, filled) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(0.9, 0.9);
+  ctx.beginPath();
+  ctx.moveTo(0, 4);
+  ctx.bezierCurveTo(-12, -8, -6, -16, 0, -8);
+  ctx.bezierCurveTo(6, -16, 12, -8, 0, 4);
+  ctx.closePath();
+  ctx.fillStyle = filled ? '#ff5f8f' : 'rgba(255,95,143,0.2)';
+  ctx.fill();
+  ctx.restore();
+}
+function drawHUD() {
+  ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+  ctx.font = 'bold 18px monospace';
+  ctx.fillStyle = '#c9b8ff';
+  ctx.fillText('SCORE ' + G.score, 16, 12);
+  ctx.fillText('HI ' + G.hi, 16, 34);
+  ctx.fillText('LEVEL ' + G.level, 16, 56);
+  // hearts
+  for (let i = 0; i < 5; i++) if (i < 5) drawHeart(W / 2 - 44 + i * 22, 26, i < G.lives);
+  // power-up timers
+  let px = W / 2 + 90;
+  ctx.font = 'bold 14px monospace';
+  if (G.shieldT > 0) { ctx.fillStyle = PU_COLORS.shield; ctx.fillText('SHIELD ' + G.shieldT.toFixed(1) + 's', px, 16); px += 120; }
+  if (G.weaponT > 0) { ctx.fillStyle = PU_COLORS.triple; ctx.fillText('TRIPLE ' + G.weaponT.toFixed(1) + 's', px, 16); }
+  // energy meter (right side)
+  const mx = W - 34, my = 90, mh = 240, mw = 14;
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.fillRect(mx, my, mw, mh);
+  const fh = mh * G.energy / 100;
+  if (fh > 0) {
+    ctx.shadowColor = '#ff7ad9'; ctx.shadowBlur = 10;
+    ctx.fillStyle = '#ff7ad9';
+    ctx.fillRect(mx + 2, my + mh - fh, mw - 4, fh);
+    ctx.shadowBlur = 0;
+  }
+  ctx.strokeStyle = 'rgba(255,122,217,0.55)'; ctx.lineWidth = 1.5;
+  ctx.strokeRect(mx, my, mw, mh);
+  ctx.strokeStyle = 'rgba(255,122,217,0.25)'; ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const ty = my + mh * i / 4;
+    ctx.beginPath(); ctx.moveTo(mx, ty); ctx.lineTo(mx + mw, ty); ctx.stroke();
+  }
+  ctx.fillStyle = '#c9b8ff'; ctx.font = '11px monospace'; ctx.textAlign = 'center';
+  ctx.fillText('NRG', mx + mw / 2, my + mh + 6);
+  // sound toggle
+  ctx.textAlign = 'right'; ctx.font = 'bold 16px monospace';
+  ctx.fillStyle = soundOn ? '#59f7ff' : '#665a8a';
+  ctx.fillText(soundOn ? '\u266A ON' : '\u266A OFF', W - 14, 16);
+  ctx.textAlign = 'left';
+  // boss HP bar
+  if (G.boss) {
+    const bw = 420, bx = (W - bw) / 2, by = 76;
+    ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(bx, by, bw, 12);
+    ctx.fillStyle = '#ff5f8f'; ctx.fillRect(bx, by, bw * Math.max(0, G.boss.hp) / G.boss.maxHp, 12);
+    ctx.strokeStyle = '#ff9fce'; ctx.strokeRect(bx, by, bw, 12);
+    ctx.font = 'bold 12px monospace'; ctx.fillStyle = '#ffd2e2'; ctx.textAlign = 'center';
+    ctx.fillText('BOSS', W / 2, by - 16);
+    ctx.textAlign = 'left';
+  }
+  // banner
+  if (G.banner) {
+    const a = Math.min(1, G.banner.t);
+    ctx.globalAlpha = a;
+    ctx.font = 'bold 46px monospace'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#59f7ff'; ctx.shadowColor = '#59f7ff'; ctx.shadowBlur = 16;
+    ctx.fillText(G.banner.text, W / 2, H / 2 - 80);
+    ctx.shadowBlur = 0; ctx.globalAlpha = 1; ctx.textAlign = 'left';
+  }
+}
+function drawScreenOverlay(title, sub, sub2) {
+  ctx.fillStyle = 'rgba(5,1,15,0.72)'; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 64px monospace';
+  ctx.fillStyle = '#59f7ff'; ctx.shadowColor = '#59f7ff'; ctx.shadowBlur = 22;
+  ctx.fillText(title, W / 2, H / 2 - 60);
+  ctx.shadowBlur = 0;
+  ctx.font = 'bold 20px monospace'; ctx.fillStyle = '#c9b8ff';
+  ctx.fillText(sub, W / 2, H / 2 + 10);
+  if (sub2) { ctx.font = '16px monospace'; ctx.fillStyle = '#8a7bb0'; ctx.fillText(sub2, W / 2, H / 2 + 44); }
+  ctx.textAlign = 'left';
+}
+
+/* ---------- render ---------- */
+function render() {
+  drawBackground();
+  ctx.save();
+  if (G.shake > 0) ctx.translate(rand(-G.shake, G.shake) * 0.5, rand(-G.shake, G.shake) * 0.5);
+
+  for (const g of G.gems) drawGem(g);
+  for (const p of G.powerups) drawPowerup(p);
+  for (const a of G.asteroids) drawAsteroid(a);
+  for (const d of G.drones) drawDrone(d);
+  if (G.boss) drawBoss(G.boss);
+
+  // player bullets
+  ctx.fillStyle = '#59f7ff'; ctx.shadowColor = '#59f7ff'; ctx.shadowBlur = 8;
+  for (const b of G.bullets) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill(); }
+  // enemy bullets
+  ctx.fillStyle = '#ff5f8f'; ctx.shadowColor = '#ff5f8f';
+  for (const b of G.enemyBullets) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill(); }
+  ctx.shadowBlur = 0;
+
+  if (G.screen === 'playing' || G.screen === 'paused') drawPlayer();
+
+  // particles
+  for (const p of G.particles) {
+    ctx.globalAlpha = Math.max(0, p.t / p.max);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // popups
+  ctx.font = 'bold 15px monospace'; ctx.textAlign = 'center';
+  for (const p of G.popups) {
+    ctx.globalAlpha = Math.min(1, p.t * 2);
+    ctx.fillStyle = '#ffe159';
+    ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1; ctx.textAlign = 'left';
+  ctx.restore();
+
+  if (G.screen === 'playing' || G.screen === 'paused') drawHUD();
+  if (G.screen === 'title') {
+    drawScreenOverlay('NEBULA DRIFT', 'press Enter or click to start',
+      'arrows / WASD to move · space to fire · P to pause · M sound');
+  } else if (G.screen === 'paused') {
+    drawScreenOverlay('PAUSED', 'press P or Escape to resume');
+  } else if (G.screen === 'over') {
+    drawScreenOverlay('GAME OVER', 'score ' + G.score + '   hi ' + G.hi, 'press Enter to play again');
+  }
+}
+
+/* ---------- loop ---------- */
+let last = 0;
+function frame(ts) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (ts - last) / 1000 || 0);
+  last = ts;
+  update(dt);
+  render();
+}
+
+/* ---------- test hook ---------- */
+window.__game = {
+  state() {
+    return {
+      screen: G.screen, score: G.score, hi: G.hi, lives: G.lives, level: G.level, kills: G.kills,
+      energy: G.energy, shield: G.shieldT > 0, weapon: G.weaponT > 0 ? 'triple' : 'single',
+      invulnerable: G.invulnT > 0,
+      player: { x: G.player.x, y: G.player.y },
+      boss: G.boss ? { hp: G.boss.hp, maxHp: G.boss.maxHp, x: G.boss.x, y: G.boss.y } : null,
+      counts: {
+        asteroids: G.asteroids.length, drones: G.drones.length, gems: G.gems.length,
+        powerups: G.powerups.length, bullets: G.bullets.length, enemyBullets: G.enemyBullets.length
+      }
+    };
+  },
+  start() { if (G.screen === 'title' || G.screen === 'over') startGame(); },
+  step(ms) {
+    ms = Math.max(0, ms);
+    if (ms === 0) { render(); return; }
+    const STEP = 1000 / 60;
+    while (ms > 0) { const d = Math.min(ms, STEP); update(d / 1000); render(); ms -= d; }
+  },
+  debug: {
+    spawn(type, x, y, opts) {
+      opts = opts || {};
+      if (type === 'asteroid') G.asteroids.push(makeAsteroid(opts.size || 'large', x, y, opts.vx, opts.vy));
+      else if (type === 'drone') G.drones.push(makeDrone(x, y));
+      else if (type === 'gem') G.gems.push(makeGem(x, y));
+      else if (type === 'powerup') G.powerups.push(makePowerup(x, y, opts.kind));
+      else if (type === 'boss') G.boss = makeBoss(G.level);
+    },
+    setLevel(n) { startLevel(n); },
+    setLives(n) { G.lives = n; },
+    clear() {
+      G.asteroids.length = 0; G.drones.length = 0; G.gems.length = 0;
+      G.powerups.length = 0; G.bullets.length = 0; G.enemyBullets.length = 0;
+    }
+  }
+};
+
+/* ---------- go ---------- */
+render();
+if (!MANUAL) requestAnimationFrame(frame);
+</script>
+</body>
+</html>

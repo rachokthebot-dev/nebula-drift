@@ -40,7 +40,7 @@ parallax starfield, a ringed planet drifting slowly in the background, neon cyan
 ```js
 __game.state()   // → { screen: 'title'|'playing'|'paused'|'over', score, hi, lives, level, kills, energy,
                   //     shield: bool, weapon: 'single'|'triple', invulnerable: bool,
-                  //     player: {x, y}, boss: null | {hp, maxHp},
+                  //     player: {x, y}, boss: null | {hp, maxHp, x, y},
                   //     counts: {asteroids, drones, gems, powerups, bullets, enemyBullets} }
 __game.start()   // title/over → playing (fresh game: score 0, 3 lives, level 1)
 __game.step(ms)  // advance the simulation by ms (in steps of at most 1000/60 ms), reading the current keys
