@@ -1,10 +1,10 @@
 # Nebula Drift
 
-A browser space shooter written **entirely by a local AI model** from one prompt, in one unattended
-34-minute session on a Mac mini. No human wrote or edited a line of the game.
+A browser space shooter written **by a local AI model** from one prompt, in one unattended
+34-minute session on a Mac mini. Two fixes were added afterwards (see *After the run*).
 
-**Play:** https://rachokthebot-dev.github.io/nebula-drift/ (keyboard: arrows/WASD to move, Space to fire,
-P to pause, M for sound). Or download `index.html` and open it: one self-contained file, no dependencies.
+**Play:** https://rachokthebot-dev.github.io/nebula-drift/. Keyboard: arrows/WASD to move, Space to fire,
+P to pause, M for sound. Phone: tap to start, then drag anywhere to steer; it fires while your finger is down. Or download `index.html` and open it: one self-contained file, no dependencies.
 
 | Title | Play | Boss |
 |---|---|---|
@@ -58,6 +58,17 @@ tests, built one chunk at a time by the same model. That also scored 22/22, but 
 about an hour of human (well, Claude) time writing specs and tests. On a clearly described single-file game,
 the one-shot run was just as correct and about 3× faster; the chunked version only looked more polished
 because its spec dictated the HUD design.
+
+## After the run
+
+The model's build passed every check, yet in normal play the asteroids were invisible: the automatic spawner
+called `makeAsteroid(size)` without an x position, so every asteroid got `x = NaN`. Every test the model and the
+grader ran spawned asteroids at explicit positions or only counted them, so nobody noticed until a person
+played it. Fixed by defaulting x to a random position (one line). Touch controls were also added for phones.
+Both changes are in the commit after the model's, made by Claude, not the local model.
+
+Lesson: an automated grader that checks state can pass a game a human sees as broken. Include at least one
+check of what's actually on screen in normal play (and look at the screenshots).
 
 ## Run it yourself
 

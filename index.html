@@ -6,7 +6,7 @@
 <style>
   html, body { margin: 0; padding: 0; background: #05010f; height: 100%; overflow: hidden; }
   body { display: flex; align-items: center; justify-content: center; }
-  canvas { image-rendering: auto; display: block; }
+  canvas { image-rendering: auto; display: block; touch-action: none; -webkit-user-select: none; user-select: none; }
 </style>
 </head>
 <body>
@@ -84,6 +84,13 @@ canvas.addEventListener('click', e => {
   if (G.screen === 'title' || G.screen === 'over') startGame();
 });
 
+/* touch: drag anywhere to steer (ship sits above the finger), fire while touching */
+const touch = { active: false, x: 0, y: 0 };
+function touchPos(e) { const r = canvas.getBoundingClientRect(); touch.x = (e.clientX - r.left) / viewScale; touch.y = (e.clientY - r.top) / viewScale; }
+canvas.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') return; touchPos(e); touch.active = G.screen === 'playing'; });
+canvas.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' || !touch.active) return; touchPos(e); e.preventDefault(); });
+for (const ev of ['pointerup', 'pointercancel']) canvas.addEventListener(ev, e => { if (e.pointerType !== 'mouse') touch.active = false; });
+
 /* ---------- high score ---------- */
 function loadHi() { try { return +localStorage.getItem('nebula.hi') || 0; } catch (e) { return 0; } }
 function saveHi(v) { try { localStorage.setItem('nebula.hi', v); } catch (e) {} }
@@ -141,7 +148,7 @@ function makeAsteroid(size, x, y, vx, vy) {
   const r = AST_R[size];
   const verts = randi(8, 11), shape = [];
   for (let i = 0; i < verts; i++) shape.push(rand(0.72, 1.1));
-  return { type: 'asteroid', size, x, y: y !== undefined ? y : -r, vx: vx !== undefined ? vx : rand(-30, 30),
+  return { type: 'asteroid', size, x: x !== undefined ? x : rand(40, W - 40), y: y !== undefined ? y : -r, vx: vx !== undefined ? vx : rand(-30, 30),
            vy: vy !== undefined ? vy : rand(60, 140), r, rot: rand(0, TAU), rotV: rand(-1, 1), shape };
 }
 function splitAsteroid(a) {
@@ -250,10 +257,14 @@ function update(dt) {
   const ml = Math.hypot(mx, my) || 1;
   G.player.x = clamp(G.player.x + mx / ml * 360 * dt, 16, W - 16);
   G.player.y = clamp(G.player.y + my / ml * 360 * dt, 16, H - 16);
+  if (touch.active) {   // follow the finger, 80 px above it, at up to 900 px/s
+    const tx = touch.x - G.player.x, ty = touch.y - 80 - G.player.y, d = Math.hypot(tx, ty), k = Math.min(1, 900 * dt / (d || 1));
+    G.player.x = clamp(G.player.x + tx * k, 16, W - 16); G.player.y = clamp(G.player.y + ty * k, 16, H - 16);
+  }
 
   /* firing */
   G.fireT -= dt;
-  if (keys.Space && G.fireT <= 0) { fireBullet(); G.fireT = 0.18; }
+  if ((keys.Space || touch.active) && G.fireT <= 0) { fireBullet(); G.fireT = 0.18; }
 
   /* auto spawning (not in manual mode) */
   if (!MANUAL && !G.boss) {
@@ -645,12 +656,12 @@ function render() {
 
   if (G.screen === 'playing' || G.screen === 'paused') drawHUD();
   if (G.screen === 'title') {
-    drawScreenOverlay('NEBULA DRIFT', 'press Enter or click to start',
+    drawScreenOverlay('NEBULA DRIFT', 'press Enter, click or tap to start',
       'arrows / WASD to move · space to fire · P to pause · M sound');
   } else if (G.screen === 'paused') {
     drawScreenOverlay('PAUSED', 'press P or Escape to resume');
   } else if (G.screen === 'over') {
-    drawScreenOverlay('GAME OVER', 'score ' + G.score + '   hi ' + G.hi, 'press Enter to play again');
+    drawScreenOverlay('GAME OVER', 'score ' + G.score + '   hi ' + G.hi, 'press Enter or tap to play again');
   }
 }
 
