@@ -52,3 +52,19 @@ Notes from iteration:
 - Energy meter restyled (backing, ticks, glow) after the empty-outline frame looked like an artifact.
 
 Next step: none — deliverable is `index.html` in this folder.
+## Graphics overhaul (branch `hermes-graphics`, 2026-12-14)
+
+What works (tested in headless Chromium, screenshots in `screenshots/` + `~/claude/scratch/hermes-nebula/`):
+- `index.html` is still one self-contained file; gameplay numbers, controls and the `window.__game` API are unchanged.
+- Particles rewritten: `spark/puff/chunk/ring/flash/sparkle`, `explode(x,y,color,n,{big,debris,smoke,ringR})`, additive/non-additive split, budget `MAX_PARTS = 700`.
+- Player: hull gradient, cockpit, blinking nav lights, engine flame, halo, shield shimmer; visual-only `bank`/`thrust`.
+- Asteroids: gradient fill, craters, rim light, hit sparks, size-scaled explosions with debris.
+- Drones/boss: damage flash, thruster glow, charging eye, low-HP smoke, chasing rim lights, dome/spikes, multi-explosion death.
+- Background: 3 parallax star layers, baked far nebula/galaxies + ringed planet (offscreen canvases), shooting stars.
+- Gems pulse/rotate; power-ups have distinct icons + halos.
+- HUD: glass panels, animated score counter and energy meter, level chip + kills bar, hearts, power-up chips, sound toggle, boss HP bar, sliding banner.
+- Title: animated logo + attract mode (drifting ships/rocks).
+- Game over: `updateBackground(0)` is run on the final death so the death explosion renders before the fade-in overlay; HUD stays visible while `G.overT > 0`.
+
+Known issues: none observed. Live rAF frame timing: median 9.6 ms, p95 15 ms. `tests/smoke.js`: ALL TESTS PASSED.
+Next step: review/merge `hermes-graphics` if the look is approved.
