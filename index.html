@@ -1093,8 +1093,8 @@ function drawHUD() {
   }
   ctx.textAlign = 'left';
 }
-function drawScreenOverlay(title, sub, sub2) {
-  ctx.fillStyle = 'rgba(5,1,15,0.66)'; ctx.fillRect(0, 0, W, H);
+function drawScreenOverlay(title, sub, sub2, dim = true) {
+  if (dim) { ctx.fillStyle = 'rgba(5,1,15,0.66)'; ctx.fillRect(0, 0, W, H); }
   ctx.textAlign = 'center';
   ctx.font = '800 60px ' + FONT;
   ctx.fillStyle = '#59f7ff'; ctx.shadowColor = '#59f7ff'; ctx.shadowBlur = 22;
@@ -1146,14 +1146,6 @@ function drawLogo() {
     }
     x += widths[i] + spacing;
   }
-  // shine sweep
-  const sweep = ((t * 0.5) % 3) / 3 * (total + 300) - 150;
-  ctx.save();
-  ctx.beginPath(); ctx.rect(cx - total / 2, cy - fs / 2 - 10, total, fs + 20); ctx.clip();
-  const sg = ctx.createLinearGradient(cx - total / 2 + sweep - 60, 0, cx - total / 2 + sweep + 60, 0);
-  sg.addColorStop(0, 'rgba(255,255,255,0)'); sg.addColorStop(0.5, 'rgba(255,255,255,0.55)'); sg.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = sg; ctx.fillRect(cx - total / 2 - 10, cy - fs / 2 - 10, total + 20, fs + 20);
-  ctx.restore();
   // subtitle rule
   ctx.strokeStyle = 'rgba(255,122,217,0.8)'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(cx - 170, cy + 56); ctx.lineTo(cx + 170, cy + 56); ctx.stroke();
@@ -1179,10 +1171,10 @@ function drawTitle() {
     ctx.restore();
   }
   ctx.globalAlpha = 1;
-  ctx.fillStyle = 'rgba(5,1,15,0.5)'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(5,1,15,0.35)'; ctx.fillRect(0, 0, W, H);
   drawLogo();
   drawScreenOverlay('', 'PRESS ENTER, CLICK OR TAP TO START',
-    'arrows / WASD to move · space to fire · P to pause · M sound');
+    'arrows / WASD to move · space to fire · P to pause · M sound', false);   // no second dim layer over the logo
 }
 
 /* ---------- render ---------- */
